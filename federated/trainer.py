@@ -1,3 +1,4 @@
+"""Bộ điều phối huấn luyện Federated Learning (vòng lặp train chuẩn, đánh giá cô lập và đánh giá toàn cục)."""
 import copy
 import time
 import random
@@ -7,8 +8,11 @@ from tasks.node_cls import SGLNodeClassification
 
 
 class NormalizeTrainer:
+    """Quản lý các lần lặp thí nghiệm, chọn mẫu client mỗi vòng, trao đổi client-server và ghi nhận độ chính xác."""
+
     def __init__(self, server, clients, args, device):
         self.args = args
+        # Gán toàn bộ thuộc tính từ args thành attribute của trainer cho tiện truy cập
         for arg in vars(args):
             setattr(self, arg, getattr(args, arg))
         self.server = server
@@ -17,38 +21,55 @@ class NormalizeTrainer:
         self.device = device
 
     def normalize_train(self):
+        """Vòng lặp huấn luyện Federated Learning chính (lặp num_normalize_train lần)."""
         server = self.server
         clients = self.clients
         print("\nStart Training Federated GNN Model...")
         tm_start = time.time()
         normalize_record = {"val_acc": [], "test_acc": []}
+
         for _ in range(self.num_normalize_train):
+            # Khởi tạo lại mô hình server và đồng bộ trọng số ban đầu xuống mọi client
             server.init_model()
             for client_id in range(self.num_clients):
                 clients[client_id].init_model(server.model.state_dict())
+
+            # Theo dõi best val/test acc của từng client và trung bình có trọng số toàn hệ thống
             clients_test_acc = [0] * self.num_clients
             clients_val_acc = [0] * self.num_clients
             round_global_record = {"avg_val_acc": 0, "avg_test_acc": 0}
+
             for round_id in range(self.num_rounds):
+                # 1. Chọn ngẫu nhiên một tập client tham gia vòng FL hiện tại theo client_sample_ratio
                 all_client_idx = list(range(self.num_clients))
                 random.shuffle(all_client_idx)
                 sample_num = int(len(all_client_idx) * self.client_sample_ratio)
                 sample_idx = sorted(all_client_idx[:sample_num])
                 num_local_nodes = [clients[idx].num_nodes for idx in sample_idx]
+
+                # 2. Mỗi client thực hiện train cục bộ + LP + tính graph moments + entropy ngược
                 server_input = {"num_local_nodes": num_local_nodes}
                 client_outputs = []
                 for client_id in sample_idx:
                     client_output = clients[client_id].client_execute(round_id=round_id)
                     client_outputs.append(client_output)
+
+                # 3. Gom các trường output từ danh sách dict thành dict các list để gửi lên Server
                 for client_output in client_outputs:
                     for k, v in client_output.items():
                         if k not in server_input:
                             server_input[k] = [v]
                         else:
                             server_input[k].append(v)
+
+                # 4. Server thực hiện tổng hợp mô hình cá nhân hóa dựa trên độ tương đồng moments
                 server_output = server.server_execute(server_input=server_input)
+
+                # 5. Gửi mô hình đã tổng hợp về cập nhật cho từng client tham gia
                 for client_id in sample_idx:
                     clients[client_id].update_local(client_input=server_output[client_id])
+
+                # 6. Đánh giá tất cả client sau cập nhật; tính trung bình có trọng số theo số nút
                 avg_val_acc = 0
                 avg_test_acc = 0
                 for client_id in range(self.num_clients):
@@ -58,21 +79,27 @@ class NormalizeTrainer:
                         clients_test_acc[client_id] = test_acc
                     avg_val_acc += (val_acc * clients[client_id].num_nodes / server.num_nodes)
                     avg_test_acc += (test_acc * clients[client_id].num_nodes / server.num_nodes)
+
+                # Cập nhật kết quả tốt nhất dựa trên avg_val_acc toàn hệ thống
                 if avg_val_acc > round_global_record["avg_val_acc"]:
                     round_global_record["avg_val_acc"] = avg_val_acc
                     round_global_record["avg_test_acc"] = avg_test_acc
+
             if self.num_normalize_train == 1:
                 for client_id in range(self.num_clients):
                     print("Client id: {}, Val Acc: {}, Test Acc: {}".format(client_id, round(clients_val_acc[client_id], 4), round(clients_test_acc[client_id], 4)))
             normalize_record["val_acc"].append(round_global_record["avg_val_acc"])
             normalize_record["test_acc"].append(round_global_record["avg_test_acc"])
+
         tm_end = time.time()
         print("Normalize Train Completed")
         print("Normalize Train: {}, Total Time Elapsed: {:.4f}s".format(self.num_normalize_train, tm_end - tm_start))
+        # Lưu ý: ddof=1 sẽ trả về nan nếu num_normalize_train == 1
         print("Mean Val ± Std Val: {}±{}, Mean Test ± Std Test: {}±{}".format(round(np.mean(normalize_record["val_acc"]), 4), round(np.std(normalize_record["val_acc"], ddof=1), 4), round(np.mean(normalize_record["test_acc"]), 4), round(np.std(normalize_record["test_acc"], ddof=1), 4)))
         return np.mean(normalize_record["test_acc"])
 
     def evaluate_data_isolate(self):
+        """Baseline: huấn luyện độc lập từng client không giao tiếp (không được gọi trong main.py)."""
         print("\nStart Training Isolated GNN Model...")
         global_acc_test_mean = 0
         global_acc_test_std = 0
@@ -86,6 +113,7 @@ class NormalizeTrainer:
             t_total = time.time()
             for _ in range(self.num_normalize_train):
                 clients[i].init_model()
+                # Lưu ý: trong code gốc gán thuộc tính .epoch (thay vì .epochs của BaseTask) nên số epoch không đổi
                 clients[i].task.epoch = self.num_rounds * self.gnn_num_epochs
                 clients[i].client_execute("-")
                 val_acc, test_acc, _ = clients[i].task.eval()
@@ -101,6 +129,7 @@ class NormalizeTrainer:
         print("All Clients Mean Val ± Std Val: {}±{}, Mean Test ± Std Test: {}±{}".format(round(global_acc_val_mean, 4), round(global_acc_val_std, 4), round(global_acc_test_mean, 4), round(global_acc_test_std, 4)))
 
     def evaluate_global(self):
+        """Baseline tập trung: huấn luyện trực tiếp trên toàn bộ đồ thị gốc (upper bound, không được gọi trong main.py)."""
         print("\nStart Training Global GNN Model...")
         tm_start = time.time()
         server = copy.deepcopy(self.server)

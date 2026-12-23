@@ -1,3 +1,4 @@
+"""Các hàm tiện ích dùng chung: chuyển đổi ma trận thưa, chuẩn hóa đồ thị, nhân ma trận C++/CUDA và cố định seed."""
 import torch
 import random
 import numpy as np
@@ -11,12 +12,14 @@ from torchviz import make_dot
 
 
 def view_grad(input, model_list=None):
+    """Vẽ đồ thị tính toán gradient (computational graph) bằng torchviz để debug."""
     if model_list is not None:
         make_dot(input, dict([model.named_parameters() for model in model_list])).view()
     else:
         make_dot(input).view()
 
 def sparseTensor_to_coomatrix(edge_idx, num_nodes):
+    """Chuyển edge_index dạng Tensor [2, E] thành ma trận kề thưa SciPy COO (kích thước N x N)."""
     if edge_idx.shape == torch.Size([0]):
         adj = coo_matrix((num_nodes, num_nodes), dtype=np.int)
     else:
@@ -27,7 +30,7 @@ def sparseTensor_to_coomatrix(edge_idx, num_nodes):
     return adj
 
 def sparse_mx_to_torch_sparse_tensor(sparse_mx):
-    """Convert a scipy sparse matrix to a torch sparse tensor."""
+    """Chuyển ma trận thưa SciPy thành PyTorch sparse FloatTensor."""
     sparse_mx = sparse_mx.tocoo().astype(np.float32)
     indices = torch.from_numpy(
         np.vstack((sparse_mx.row, sparse_mx.col)).astype(np.int64))
@@ -36,23 +39,31 @@ def sparse_mx_to_torch_sparse_tensor(sparse_mx):
     return torch.sparse.FloatTensor(indices, values, shape)
     
 def homo_adj_to_symmetric_norm(adj, r):
+    """Chuẩn hóa ma trận kề có self-loop: D^{-r} (A + I)^T D^{r-1} (với r=0.5 là chuẩn hóa đối xứng D^{-1/2} Ã D^{-1/2})."""
+    # Thêm self-loop (A + I)
     adj = adj + sp.eye(adj.shape[0])
+    # Bậc của từng nút (tổng theo hàng)
     degrees = np.array(adj.sum(1))
+    # Tính D^{r-1}, thay giá trị vô cùng (nút cô lập) bằng 0
     r_inv_sqrt_left = np.power(degrees, r - 1).flatten()
     r_inv_sqrt_left[np.isinf(r_inv_sqrt_left)] = 0.
     r_mat_inv_sqrt_left = sp.diags(r_inv_sqrt_left)
 
+    # Tính D^{-r}, thay giá trị vô cùng bằng 0
     r_inv_sqrt_right = np.power(degrees, -r).flatten()
     r_inv_sqrt_right[np.isinf(r_inv_sqrt_right)] = 0.
     r_mat_inv_sqrt_right = sp.diags(r_inv_sqrt_right)
 
+    # Nhân chuẩn hóa ma trận kề
     adj_normalized = adj.dot(r_mat_inv_sqrt_left).transpose().dot(r_mat_inv_sqrt_right)
     return adj_normalized
 
 def csr_sparse_dense_matmul(adj, feature):
+    """Nhân ma trận thưa CSR (N x N) với ma trận đặc (N x d) trên CPU bằng OpenMP (./models/csrc/libmatmul.so)."""
     file_path = osp.abspath(__file__)
     dir_path = osp.split(file_path)[0]
     ctl_lib = ctl.load_library("./models/csrc/libmatmul.so", dir_path)
+    # Ràng buộc kiểu dữ liệu và tính liên tục bộ nhớ (CONTIGUOUS) cho ctypes
     arr_1d_int = ctl.ndpointer(
         dtype=np.int32,
         ndim=1,
@@ -65,6 +76,7 @@ def csr_sparse_dense_matmul(adj, feature):
     )
     ctl_lib.FloatCSRMulDenseOMP.argtypes = [arr_1d_float, arr_1d_float, arr_1d_int, arr_1d_int, arr_1d_float,
                                             c_int, c_int]
+    # Lưu ý: thuộc tính đúng của ctypes là restype (không phải restypes), nhưng hàm C trả void nên không ảnh hưởng
     ctl_lib.FloatCSRMulDenseOMP.restypes = None
     answer = np.zeros(feature.shape).astype(np.float32).flatten()
     data = adj.data.astype(np.float32)
@@ -76,6 +88,7 @@ def csr_sparse_dense_matmul(adj, feature):
     return answer.reshape(feature.shape)
 
 def cuda_csr_sparse_dense_matmul(adj, feature):
+    """Nhân ma trận thưa CSR với ma trận đặc trên GPU qua cuSPARSE (./models/csrc/libcudamatmul.so)."""
     file_path = osp.abspath(__file__)
     dir_path = osp.split(file_path)[0]
     
@@ -93,6 +106,7 @@ def cuda_csr_sparse_dense_matmul(adj, feature):
     )
     ctl_lib.FloatCSRMulDense.argtypes = [arr_1d_float, c_int, arr_1d_float, arr_1d_int, arr_1d_int, arr_1d_float, c_int,
                                          c_int]
+    # Lưu ý: tên đúng trong ctypes là restype (mặc định cũng là c_int)
     ctl_lib.FloatCSRMulDense.restypes = c_int
 
     answer = np.zeros(feature.shape).astype(np.float32).flatten()
@@ -108,6 +122,7 @@ def cuda_csr_sparse_dense_matmul(adj, feature):
     return answer.reshape(feature.shape)
 
 def seed_everything(seed):
+    """Cố định seed cho random, numpy, torch CPU/CUDA và tắt chế độ không tất định của cuDNN."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)

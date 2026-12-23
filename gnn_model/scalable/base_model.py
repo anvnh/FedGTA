@@ -1,3 +1,4 @@
+"""Lớp cơ sở cho các mô hình Scalable (decoupled) GNN: tách bước lan truyền đồ thị khỏi bước học MLP."""
 import time
 import torch
 import numpy as np
@@ -9,23 +10,30 @@ from utils import sparse_mx_to_torch_sparse_tensor as scipy_sparse_mat_to_torch_
 
 
 class SimBaseSGModel(nn.Module):
+    """Khung mô hình 3 giai đoạn: pre-processing (lan truyền 1 lần) -> base_model (MLP) -> post-processing (tùy chọn)."""
+
     def __init__(self, prop_steps, feat_dim, output_dim):
         super(SimBaseSGModel, self).__init__()
         self.prop_steps = prop_steps
         self.feat_dim = feat_dim
         self.output_dim = output_dim
         self.naive_graph_op = None
+        # Toán tử tiền xử lý: pre_graph_op tính [X, AX, ..., A^K X]; pre_msg_op tổng hợp các hop
         self.pre_graph_op, self.pre_msg_op = None, None
+        # Toán tử hậu xử lý (không dùng trong SimGAMLP)
         self.post_graph_op, self.post_msg_op = None, None
         self.base_model = None
         self.processed_feat_list = None
         self.processed_feature = None
+        # True nếu trọng số tổng hợp các hop có tham số học được (như SimGAMLP)
         self.pre_msg_learnable = False
 
     def preprocess(self, adj, feature):
+        """Chạy lan truyền đặc trưng qua đồ thị đúng 1 lần trước khi train để tiết kiệm chi phí tính toán."""
         if self.pre_graph_op is not None:
             self.processed_feat_list = self.pre_graph_op.propagate(
                 adj, feature)
+            # Nếu pre_msg_op có tham số học được thì giữ nguyên list từng hop để aggregate lại mỗi lần forward
             if self.pre_msg_op.aggr_type in [
                 "proj_concat", "learnable_weighted", "iterate_learnable_weighted"]:
                 self.pre_msg_learnable = True
@@ -34,6 +42,7 @@ class SimBaseSGModel(nn.Module):
                 self.processed_feature = self.pre_msg_op.aggregate(
                     self.processed_feat_list)
         else:
+            # Nhánh dành cho mô hình không tách tiền xử lý (dùng naive_graph_op)
             if self.naive_graph_op is not None:
                 self.base_model.adj = self.naive_graph_op.construct_adj(adj)
                 if not isinstance(self.base_model.adj, sp.csr_matrix):
@@ -45,6 +54,7 @@ class SimBaseSGModel(nn.Module):
             self.processed_feature = torch.FloatTensor(feature)
 
     def postprocess(self, adj, output):
+        """Hậu xử lý lan truyền kết quả dự đoán (tùy chọn, chỉ hỗ trợ aggregator không có tham số học)."""
         if self.post_graph_op is not None:
             if self.post_msg_op.aggr_type in [
                 "proj_concat", "learnable_weighted", "iterate_learnable_weighted"]:
@@ -57,12 +67,15 @@ class SimBaseSGModel(nn.Module):
         return output
 
     def model_forward(self, idx, device, ori=None):
+        """Alias gọi forward()."""
         return self.forward(idx, device, ori)
 
     def get_emb(self, idx, device):
+        """Alias gọi forward() để lấy biểu diễn đầu ra."""
         return self.forward(idx, device)
     
     def forward(self, idx, device, ori=None):
+        """Lấy đặc trưng của các nút tại idx, gộp các hop (nếu learnable) rồi đưa qua base_model (MLP)."""
         processed_feature = None
         if self.base_model.adj != None:
             self.base_model.adj = self.base_model.adj.to(device)
@@ -73,6 +86,7 @@ class SimBaseSGModel(nn.Module):
             if self.pre_msg_learnable is False:
                 processed_feature = self.processed_feature[idx].to(device)
             else:
+                # Với SimGAMLP: cắt theo idx ở từng hop rồi tính attention gộp các hop trên device
                 transferred_feat_list = [feat[idx].to(
                     device) for feat in self.processed_feat_list]
                 processed_feature = self.pre_msg_op.aggregate(

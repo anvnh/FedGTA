@@ -1,6 +1,9 @@
+"""Lớp cơ sở BaseTask cho các tác vụ học máy trên đồ thị (cấu hình optimizer/loss chung)."""
 import torch.nn as nn
 
 class BaseTask:
+    """Lưu thông tin dataset, model, nhãn, siêu tham số tối ưu và hàm mất mát CrossEntropyLoss."""
+
     def __init__(self, args, dataset, model, device):
         self.dataset = dataset
         self.model = model

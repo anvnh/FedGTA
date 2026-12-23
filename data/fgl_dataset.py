@@ -1,3 +1,4 @@
+"""Lớp Dataset cho Federated Graph Learning (kế thừa PyG Dataset): tải đồ thị gốc và chia subgraph cho các client."""
 import os
 import time
 import torch
@@ -9,10 +10,12 @@ from scipy.sparse import csr_matrix
 from data.utils import data_partition
 from torch_geometric.data import Dataset
 from torch_geometric.datasets import Planetoid
-from ogb.nodeproppred import PygNodePropPredDataset
+from ogb.nodeproppred import PygNodePropPredDataset  # Import sẵn (chưa được dùng trong code hiện tại)
 
 
 class FGLDataset(Dataset):
+    """Quản lý dữ liệu đồ thị toàn cục (Cora/CiteSeer/PubMed) và các đồ thị con lưu sẵn trong Client{K}/{partition}/."""
+
     def __init__(self, root, name, num_clients, partition, train=0.2, val=0.4, test=0.4, view_subgraph=False, device=torch.device("cpu"), transform=None, pre_transform=None, pre_filter=None):
         start = time.time()
         self.root = root
@@ -23,8 +26,11 @@ class FGLDataset(Dataset):
         self.train = train
         self.val = val
         self.test = test
+        # Gọi constructor của PyG Dataset: sẽ tự kiểm tra processed_file_names, nếu thiếu thì gọi process()
         super(FGLDataset, self).__init__(root, transform, pre_transform, pre_filter)
+        # Tải đồ thị gốc và danh sách subgraph của tất cả client
         self.load_data()
+        # Chuyển nhãn y của mỗi subgraph sang thiết bị (CPU/GPU)
         for i in range(num_clients):
             self.subgraphs[i].y = self.subgraphs[i].y.to(device)
         end = time.time()
@@ -33,32 +39,40 @@ class FGLDataset(Dataset):
 
     @property
     def raw_dir(self) -> str:
+        """Thư mục chứa dữ liệu thô (dùng chung thư mục root)."""
         return self.root
 
     @property
     def processed_dir(self) -> str:
+        """Thư mục chứa các file subgraph đã xử lý: ./data/{name}/Client{num_clients}/{partition}."""
         return osp.join(self.raw_dir, self.name, "Client{}".format(self.num_clients), self.partition)
 
     @property
     def raw_file_names(self):
+        # Trả rỗng vì dữ liệu được cung cấp qua các file zip giải nén sẵn
         return []
 
     @property
     def processed_file_names(self) -> str:
+        # Mỗi client tương ứng với một file data{i}.pt
         files_names = ['data{}.pt'.format(i) for i in range(self.num_clients)]
         return files_names
 
     def download(self):
+        # Không tự tải từ internet; người dùng giải nén từ Cora.zip / CiteSeer.zip / PubMed.zip
         pass
 
     def len(self):
+        """Trả về số lượng subgraph (bằng số lượng client)."""
         return len(self.processed_file_names)
 
     def get(self, idx):
+        """Đọc file đồ thị con của client thứ idx từ ổ đĩa."""
         data = torch.load(osp.join(self.processed_dir, 'data{}.pt'.format(idx)))
         return data
 
     def process(self):
+        """Chạy khi chưa có file data{i}.pt: tải đồ thị gốc, chia theo Louvain/Metis và lưu từng subgraph."""
         self.load_global_graph()
         if not osp.exists(self.processed_dir):
             os.makedirs(self.processed_dir)
@@ -74,10 +88,12 @@ class FGLDataset(Dataset):
             torch.save(subgraph_list[i], self.processed_paths[i])
 
     def load_global_graph(self):
+        """Tải bộ dữ liệu Planetoid (Cora/CiteSeer/PubMed) và tạo ma trận kề thưa CSR."""
         self.global_dataset = Planetoid(root=self.raw_dir, name=self.name)
         self.input_dim = self.global_dataset.num_features
         self.output_dim = self.global_dataset.num_classes
         self.global_data = self.global_dataset.data
+        # Chuyển edge_index thành ma trận kề COO rồi chuyển sang CSR để nhân ma trận thưa nhanh
         self.global_data.adj = sp.coo_matrix((torch.ones([len(self.global_data.edge_index[0])]),
                                               (self.global_data.edge_index[0], self.global_data.edge_index[1])),
                                              shape=(self.global_data.num_nodes, self.global_data.num_nodes))
@@ -92,8 +108,10 @@ class FGLDataset(Dataset):
                 shape=(self.global_data.num_nodes, self.global_data.num_nodes))
 
     def load_data(self):
+        """Nạp đồ thị gốc, tất cả subgraph và ghép lại mask train/val/test toàn cục (dùng cho evaluate_global)."""
         self.load_global_graph()
         self.subgraphs = [self.get(i) for i in range(self.num_clients)]
+        # Cộng dồn các boolean mask toàn cục từ từng client (tương đương phép OR vì tập nút rời nhau)
         for i in range(len(self.subgraphs)):
             if i == 0:
                 self.global_data.train_idx = self.subgraphs[i].global_train_idx

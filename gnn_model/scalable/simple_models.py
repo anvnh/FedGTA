@@ -1,8 +1,11 @@
+"""Mạng MLP đơn giản (với PReLU, Dropout và BatchNorm tùy chọn) làm bộ phân loại đầu ra cho SimGAMLP."""
 import torch
 import torch.nn as nn
 
 
 class SimMultiLayerPerceptron(nn.Module):
+    """MLP tối thiểu 2 tầng; hỗ trợ cả phân loại nút (mặc định) lẫn phân loại cạnh khi query_edges khác None."""
+
     def __init__(self, feat_dim, hidden_dim, num_layers, output_dim, dropout, bn=False):
         super(SimMultiLayerPerceptron, self).__init__()
         self.adj = None
@@ -10,8 +13,10 @@ class SimMultiLayerPerceptron(nn.Module):
         if num_layers < 2:
             raise ValueError("MLP must have at least two layers!")
         self.num_layers = num_layers
+        # Tầng tuyến tính dự phòng cho tác vụ cạnh (ghép cặp embedding 2 đầu mút) — không dùng trong node_cls
         self.linear = nn.Linear(2 * hidden_dim, output_dim)
         self.fcs_node_edge = nn.ModuleList()
+        # Tầng đầu: feat_dim -> hidden_dim; các tầng giữa: hidden_dim -> hidden_dim; tầng cuối: hidden_dim -> output_dim
         self.fcs_node_edge.append(nn.Linear(feat_dim, hidden_dim))
         for _ in range(num_layers - 2):
             self.fcs_node_edge.append(nn.Linear(hidden_dim, hidden_dim))
@@ -28,12 +33,14 @@ class SimMultiLayerPerceptron(nn.Module):
         self.reset_parameters()
 
     def reset_parameters(self):
+        """Khởi tạo trọng số Xavier uniform (gain theo ReLU) và bias bằng 0."""
         gain = nn.init.calculate_gain("relu")
         for fc in self.fcs_node_edge:
             nn.init.xavier_uniform_(fc.weight, gain=gain)
             nn.init.zeros_(fc.bias)
 
     def forward(self, feature):
+        """Lan truyền tiến qua num_layers - 1 khối Linear -> (BN) -> PReLU -> Dropout, rồi tầng đầu ra."""
         for i in range(self.num_layers - 1):
             feature = self.fcs_node_edge[i](feature)
             if self.bn is True:

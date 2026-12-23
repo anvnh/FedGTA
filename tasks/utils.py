@@ -1,7 +1,9 @@
+"""Các hàm hỗ trợ 1 bước train, evaluate, tính accuracy và trực quan hóa gradient."""
 from torchviz import make_dot
 
 
 def view_grad(input, model_list=None):
+    """Vẽ đồ thị tính toán gradient (computational graph) bằng torchviz."""
     if model_list is not None:
         model_list = [list(model.named_parameters()) for model in model_list]
         model_ = list()
@@ -12,6 +14,7 @@ def view_grad(input, model_list=None):
         make_dot(input).view()
 
 def train(model, train_idx, labels, device, optimizer, loss_fn):
+    """Chạy 1 bước huấn luyện (forward -> loss -> backward -> optimizer.step) trên tập train_idx."""
     model.train()
     train_output = model.forward(train_idx, device)
     loss_train = loss_fn(train_output, labels[train_idx])
@@ -22,6 +25,7 @@ def train(model, train_idx, labels, device, optimizer, loss_fn):
     return loss_train.item(), acc_train, train_output
 
 def evaluate(model, val_idx, test_idx, labels, device):
+    """Đánh giá mô hình ở chế độ eval trên toàn bộ nút (vì len(val_idx) == N do val_idx là boolean mask)."""
     model.eval()
     output = model.forward(range(len(val_idx)), device)
     acc_val = accuracy(output[val_idx], labels[val_idx])
@@ -29,6 +33,7 @@ def evaluate(model, val_idx, test_idx, labels, device):
     return acc_val, acc_test, output
 
 def accuracy(output, labels):
+    """Tính độ chính xác phân loại (tỉ lệ dự đoán đúng) từ logits output và nhãn thật labels."""
     pred = output.max(1)[1].type_as(labels)
     correct = pred.eq(labels).double()
     correct = correct.sum()
