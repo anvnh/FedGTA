@@ -1,0 +1,51 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Compiled object files (keep prebuilt .so libraries loaded via ctypes)
+*.o
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Testing / tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+.coverage
+htmlcov/
+
+# Logs
+*.log
+
+# Unzipped datasets (keep data/*.zip archives referenced in README.md)
+data/Cora/
+data/CiteSeer/
+data/PubMed/
+data/__MACOSX/
+
+# Model checkpoints & serialized tensors
+*.pt
+*.pth
+*.ckpt
+
+# OS & editor files
+.DS_Store
+._.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+/.vscode/
